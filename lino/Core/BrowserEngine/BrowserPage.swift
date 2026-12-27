@@ -434,6 +434,14 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var agentFrameOrder: [String] = []
     private var nextAgentFrameCounter: Int = 0
     private(set) var navigationGeneration: UInt64 = 0
+    private(set) var navigationRequestGeneration: UInt64 = 0
+
+    /// Invalidates deferred work as soon as navigation is requested, before WebKit commits.
+    @discardableResult
+    func beginNavigationRequest() -> UInt64 {
+        navigationRequestGeneration &+= 1
+        return navigationRequestGeneration
+    }
     private(set) var lastNavigationErrorMessage: String?
     private var currentAdBlockURL: URL?
     private var lastAppliedAdBlockBypass: Bool?
@@ -1997,6 +2005,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func load(_ request: URLRequest) {
+        beginNavigationRequest()
         var effectiveRequest = request
         if let acceptLanguageHeader,
            effectiveRequest.value(forHTTPHeaderField: "Accept-Language") == nil
@@ -2036,6 +2045,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func reload() {
+        beginNavigationRequest()
         isDOMReadyForCurrentNav = false
         backForwardNavigationToken &+= 1
         pendingBackForwardToken = nil
@@ -2078,6 +2088,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func navigateBackOrForward(isBack: Bool) {
+        beginNavigationRequest()
         guard !isTornDown else { return }
         guard freezeState == .active else {
             resumePageIfNeeded { [weak self] in
@@ -2204,6 +2215,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func stopLoading() {
+        beginNavigationRequest()
         guard freezeState == .active else { return }
         webView.stopLoading()
     }
@@ -3418,6 +3430,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        beginNavigationRequest()
         // Any navigation started directly on WKWebView supersedes an older queued initial load.
         pendingLoadRequest = nil
         pendingReload = false

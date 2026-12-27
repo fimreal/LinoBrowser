@@ -271,7 +271,8 @@ struct URLBar: View {
 /// Isolates inline launcher typing & suggestion updates from the rest of `URLBar`
 /// so keystrokes never re-evaluate sibling toolbar controls.
 private struct URLBarInlineEditor: View {
-    let initialURL: String
+    // Keep the comparison baseline for the same lifetime as launcherInput.
+    @State private var initialURL: String
     let isDark: Bool
     let baseFg: Color
     let onDismiss: () -> Void
@@ -289,7 +290,7 @@ private struct URLBarInlineEditor: View {
     @State private var isDeletingLauncherInput = false
 
     init(initialURL: String, isDark: Bool, baseFg: Color, onDismiss: @escaping () -> Void) {
-        self.initialURL = initialURL
+        _initialURL = State(initialValue: initialURL)
         self.isDark = isDark
         self.baseFg = baseFg
         self.onDismiss = onDismiss

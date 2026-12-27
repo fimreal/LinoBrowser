@@ -756,6 +756,27 @@ class Tab: ObservableObject, Identifiable {
     }
 
     func reload() {
+        reload { page, isRetry, completion in
+            let envSettings = SettingsStore.shared.environmentSettings(for: self.container.id)
+            let savedProxies = SettingsStore.shared.savedProxies
+            if envSettings.proxyBinding.requiresSingBox,
+               isRetry || SingBoxManager.shared.runningPortIfMatching(
+                   for: self.container.id,
+                   binding: envSettings.proxyBinding,
+                   savedProxies: savedProxies
+               ) == nil
+            {
+                page.reapplyEnvironmentProxy(envSettings, savedProxies: savedProxies) {
+                    DispatchQueue.main.async(execute: completion)
+                }
+            } else {
+                completion()
+            }
+        }
+    }
+
+    /// Separates asynchronous proxy setup from the navigation it permits.
+    func reload(prepareProxy: (BrowserPage, Bool, @escaping () -> Void) -> Void) {
         lastAccessedAt = Date()
         savedInteractionState = nil
         if browserPage == nil, let tabManager, let historyManager, let downloadManager {
@@ -777,31 +798,19 @@ class Tab: ObservableObject, Identifiable {
         navigationState.update(isLoading: true, canGoBack: canGoBack, canGoForward: canGoForward)
 
         let navigationGeneration = page.navigationGeneration
+        let requestGeneration = page.beginNavigationRequest()
         let performReload: () -> Void = { [weak self, weak page] in
-            guard let self, let page, self.browserPage === page else { return }
+            guard let self, let page, self.browserPage === page,
+                  page.navigationGeneration == navigationGeneration,
+                  page.navigationRequestGeneration == requestGeneration else { return }
             if let retryTarget {
-                guard page.navigationGeneration == navigationGeneration else { return }
                 page.load(URLRequest(url: retryTarget, cachePolicy: .reloadIgnoringLocalCacheData))
             } else {
                 page.reload()
             }
         }
 
-        let envSettings = SettingsStore.shared.environmentSettings(for: container.id)
-        let savedProxies = SettingsStore.shared.savedProxies
-        if envSettings.proxyBinding.requiresSingBox,
-           retryTarget != nil || SingBoxManager.shared.runningPortIfMatching(
-               for: container.id,
-               binding: envSettings.proxyBinding,
-               savedProxies: savedProxies
-           ) == nil
-        {
-            page.reapplyEnvironmentProxy(envSettings, savedProxies: savedProxies) {
-                DispatchQueue.main.async(execute: performReload)
-            }
-            return
-        }
-        performReload()
+        prepareProxy(page, retryTarget != nil, performReload)
     }
 
     func refreshBrowserPageForPrivacySettings(reloadAfterApplying: Bool = false) {
