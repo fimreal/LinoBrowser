@@ -403,6 +403,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var needsFreshRequestForAcceptLanguage = false
     private var pendingFormOrPostRedirect = false
     private var originalURL: URL?
+    private var provisionalRequestURL: URL?
     private(set) var lastCommittedURL: URL?
     private(set) var isDownloadNavigation = false
     private(set) var sslBypassedHosts: Set<String> = []
@@ -2026,6 +2027,14 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    func reapplyEnvironmentProxy(
+        _ settings: SpaceEnvironmentSettings,
+        savedProxies: [SavedProxyProfile],
+        completion: @escaping () -> Void
+    ) {
+        profile.applyEnvironmentProxyAsync(settings, savedProxies: savedProxies, completion: completion)
+    }
+
     func reload() {
         isDOMReadyForCurrentNav = false
         backForwardNavigationToken &+= 1
@@ -3353,6 +3362,9 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                 load(request)
                 return
             }
+            if isMainFrame {
+                provisionalRequestURL = navigationAction.request.url
+            }
             decisionHandler(.allow, preferences)
         case .cancel:
             decisionHandler(.cancel, preferences)
@@ -3467,6 +3479,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        provisionalRequestURL = nil
         pendingFormOrPostRedirect = false
         clearDeferredScrollUpdates()
         navigationGeneration &+= 1
@@ -3570,7 +3583,11 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
 
         let nsError = error as NSError
-        let failingURL = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? webView.url
+        let failingURL = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL
+            ?? (nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String).flatMap { URL(string: $0) }
+            ?? provisionalRequestURL
+            ?? webView.url
+        provisionalRequestURL = nil
         lastNavigationErrorMessage = error.localizedDescription
         delegate?.browserPage(self, didFailNavigationWith: error, failingURL: failingURL)
         resolveNavigationWaiters(with: .failure(error))

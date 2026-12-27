@@ -125,6 +125,8 @@ final class PassThroughHostingView<Content: View>: NSHostingView<Content> {
     /// True while an `OverlayScrimNSView` is installed under this host (dialog / launcher).
     /// Modal mode claims every hit so SwiftUI dialog buttons stay clickable.
     private var hasModalScrim = false
+    /// The full-page navigation error replaces the web view, so its controls must not pass through.
+    var capturesFullPageHits = false
     /// Weak refs to non-modal floating chrome regions (e.g. PiP card) rendered purely by SwiftUI.
     private var interactiveRegions: [WeakHitRegion] = []
 
@@ -179,7 +181,7 @@ final class PassThroughHostingView<Content: View>: NSHostingView<Content> {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if hasModalScrim {
+        if hasModalScrim || capturesFullPageHits {
             return super.hitTest(point)
         }
         guard let hit = super.hitTest(point) else {
@@ -643,7 +645,9 @@ final class BrowserContentPaneViewController: NSViewController {
     }
 
     private func syncWebTransientOverlayVisibility() {
-        guard let tab = services.tabManager.activeTab else {
+        let activeTab = services.tabManager.activeTab
+        transientOverlayHostingView.capturesFullPageHits = activeTab?.hasNavigationError == true
+        guard let tab = activeTab else {
             if transientOverlayVisibility.isVisible {
                 transientOverlayVisibility.isVisible = false
             }
