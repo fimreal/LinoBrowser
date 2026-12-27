@@ -720,12 +720,8 @@ class Tab: ObservableObject, Identifiable {
     }
 
     func retryNavigation() {
-        // Don't clear error state immediately - let onStart callback handle it
-        // This prevents showing white background before navigation begins
-        if let url = failedURL {
-            let request = URLRequest(url: url)
-            browserPage?.load(request)
-        }
+        guard hasNavigationError else { return }
+        reload()
     }
 
     func continueToInsecureSite() {
@@ -760,6 +756,27 @@ class Tab: ObservableObject, Identifiable {
     }
 
     func reload() {
+        reload { page, isRetry, completion in
+            let envSettings = SettingsStore.shared.environmentSettings(for: self.container.id)
+            let savedProxies = SettingsStore.shared.savedProxies
+            if envSettings.proxyBinding.requiresSingBox,
+               isRetry || SingBoxManager.shared.runningPortIfMatching(
+                   for: self.container.id,
+                   binding: envSettings.proxyBinding,
+                   savedProxies: savedProxies
+               ) == nil
+            {
+                page.reapplyEnvironmentProxy(envSettings, savedProxies: savedProxies) {
+                    DispatchQueue.main.async(execute: completion)
+                }
+            } else {
+                completion()
+            }
+        }
+    }
+
+    /// Separates asynchronous proxy setup from the navigation it permits.
+    func reload(prepareProxy: (BrowserPage, Bool, @escaping () -> Void) -> Void) {
         lastAccessedAt = Date()
         savedInteractionState = nil
         if browserPage == nil, let tabManager, let historyManager, let downloadManager {
@@ -771,45 +788,29 @@ class Tab: ObservableObject, Identifiable {
             )
             return
         }
-        let isRetryFromError = hasNavigationError
-        let retryTarget = failedURL ?? url
-        if isRetryFromError {
+        guard let page = browserPage else { return }
+        let retryTarget = hasNavigationError ? (failedURL ?? url) : nil
+        if retryTarget != nil {
             clearNavigationError()
         }
         isLoading = true
         loadingProgress = 10.0
         navigationState.update(isLoading: true, canGoBack: canGoBack, canGoForward: canGoForward)
 
-        let performReload: () -> Void = { [weak self] in
-            guard let self else { return }
-            if isRetryFromError {
-                self.browserPage?.load(URLRequest(url: retryTarget))
+        let navigationGeneration = page.navigationGeneration
+        let requestGeneration = page.beginNavigationRequest()
+        let performReload: () -> Void = { [weak self, weak page] in
+            guard let self, let page, self.browserPage === page,
+                  page.navigationGeneration == navigationGeneration,
+                  page.navigationRequestGeneration == requestGeneration else { return }
+            if let retryTarget {
+                page.load(URLRequest(url: retryTarget, cachePolicy: .reloadIgnoringLocalCacheData))
             } else {
-                self.browserPage?.reload()
+                page.reload()
             }
         }
 
-        let envSettings = SettingsStore.shared.environmentSettings(for: container.id)
-        if envSettings.proxyBinding.requiresSingBox,
-           SingBoxManager.shared.runningPortIfMatching(
-               for: container.id,
-               binding: envSettings.proxyBinding,
-               savedProxies: SettingsStore.shared.savedProxies
-           ) == nil
-        {
-            let profile = BrowserEngine.shared.makeProfile(
-                identifier: container.id,
-                isPrivate: isPrivate || container.isEphemeral || envSettings.isEphemeral
-            )
-            profile.applyEnvironmentProxyAsync(
-                envSettings,
-                savedProxies: SettingsStore.shared.savedProxies
-            ) {
-                DispatchQueue.main.async(execute: performReload)
-            }
-            return
-        }
-        performReload()
+        prepareProxy(page, retryTarget != nil, performReload)
     }
 
     func refreshBrowserPageForPrivacySettings(reloadAfterApplying: Bool = false) {

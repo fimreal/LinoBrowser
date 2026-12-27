@@ -24,6 +24,7 @@ class LauncherViewModel: ObservableObject {
     var currentText: String = ""
     var suppressInlineCompletion: Bool = false
 
+    private var suggestionsInput: String?
     private var autoSuggestionRequestID = 0
     private var localSearchTask: Task<Void, Never>?
     private var remoteSuggestionTask: Task<Void, Never>?
@@ -116,6 +117,7 @@ class LauncherViewModel: ObservableObject {
             latestTabs = []
             latestHistories = []
             latestRemoteSuggestions = []
+            suggestionsInput = text
             suggestions = defaultSuggestions()
             focusedElement = suggestions.first?.id ?? UUID()
             return
@@ -132,6 +134,7 @@ class LauncherViewModel: ObservableObject {
             appendOpenURLSuggestionIfNeeded(trimmed, queryTokens: queryTokens, into: &immediate)
             appendSearchWithDefaultEngineSuggestion(trimmed, queryTokens: queryTokens, into: &immediate)
             appendAISuggestionsIfNeeded(trimmed, into: &immediate)
+            suggestionsInput = text
             suggestions = immediate
             focusedElement = immediate.first?.id ?? UUID()
         }
@@ -173,6 +176,7 @@ class LauncherViewModel: ObservableObject {
         localSearchTask?.cancel()
         localSearchTask = nil
         invalidateAutoSuggestionRequests()
+        suggestionsInput = nil
         suggestions = []
         focusedElement = UUID()
         inlineCompletion = nil
@@ -214,6 +218,29 @@ class LauncherViewModel: ObservableObject {
             createAISuggestion(engineName: .gemini)
         ])
         return result
+    }
+
+    func submitAddressBarInput(
+        _ input: String,
+        initialURL: String,
+        onNavigate: (String) -> Void,
+        onDismiss: () -> Void
+    ) {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != initialURL else {
+            onDismiss()
+            return
+        }
+
+        if suggestionsInput == input,
+           let suggestion = suggestions.first(where: { $0.id == focusedElement })
+        {
+            suggestion.action()
+        } else {
+            // Return can arrive before SwiftUI delivers the text change and builds suggestions.
+            onNavigate(trimmed)
+        }
+        onDismiss()
     }
 
     func executeCommand() {
@@ -411,6 +438,7 @@ class LauncherViewModel: ObservableObject {
         appendAISuggestionsIfNeeded(trimmed, into: &rebuilt)
 
         let previousFocused = focusedElement
+        suggestionsInput = text
         suggestions = rebuilt
         if !rebuilt.isEmpty {
             let nextFocused: UUID = if hasUserMovedFocus, rebuilt.contains(where: { $0.id == previousFocused }) {

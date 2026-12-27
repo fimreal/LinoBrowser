@@ -403,6 +403,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var needsFreshRequestForAcceptLanguage = false
     private var pendingFormOrPostRedirect = false
     private var originalURL: URL?
+    private var provisionalRequestURL: URL?
     private(set) var lastCommittedURL: URL?
     private(set) var isDownloadNavigation = false
     private(set) var sslBypassedHosts: Set<String> = []
@@ -433,6 +434,14 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var agentFrameOrder: [String] = []
     private var nextAgentFrameCounter: Int = 0
     private(set) var navigationGeneration: UInt64 = 0
+    private(set) var navigationRequestGeneration: UInt64 = 0
+
+    /// Invalidates deferred work as soon as navigation is requested, before WebKit commits.
+    @discardableResult
+    func beginNavigationRequest() -> UInt64 {
+        navigationRequestGeneration &+= 1
+        return navigationRequestGeneration
+    }
     private(set) var lastNavigationErrorMessage: String?
     private var currentAdBlockURL: URL?
     private var lastAppliedAdBlockBypass: Bool?
@@ -1996,6 +2005,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func load(_ request: URLRequest) {
+        beginNavigationRequest()
         var effectiveRequest = request
         if let acceptLanguageHeader,
            effectiveRequest.value(forHTTPHeaderField: "Accept-Language") == nil
@@ -2026,7 +2036,16 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    func reapplyEnvironmentProxy(
+        _ settings: SpaceEnvironmentSettings,
+        savedProxies: [SavedProxyProfile],
+        completion: @escaping () -> Void
+    ) {
+        profile.applyEnvironmentProxyAsync(settings, savedProxies: savedProxies, completion: completion)
+    }
+
     func reload() {
+        beginNavigationRequest()
         isDOMReadyForCurrentNav = false
         backForwardNavigationToken &+= 1
         pendingBackForwardToken = nil
@@ -2069,6 +2088,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     private func navigateBackOrForward(isBack: Bool) {
+        beginNavigationRequest()
         guard !isTornDown else { return }
         guard freezeState == .active else {
             resumePageIfNeeded { [weak self] in
@@ -2195,6 +2215,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func stopLoading() {
+        beginNavigationRequest()
         guard freezeState == .active else { return }
         webView.stopLoading()
     }
@@ -3353,6 +3374,9 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
                 load(request)
                 return
             }
+            if isMainFrame {
+                provisionalRequestURL = navigationAction.request.url
+            }
             decisionHandler(.allow, preferences)
         case .cancel:
             decisionHandler(.cancel, preferences)
@@ -3406,6 +3430,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        beginNavigationRequest()
         // Any navigation started directly on WKWebView supersedes an older queued initial load.
         pendingLoadRequest = nil
         pendingReload = false
@@ -3467,6 +3492,7 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        provisionalRequestURL = nil
         pendingFormOrPostRedirect = false
         clearDeferredScrollUpdates()
         navigationGeneration &+= 1
@@ -3570,7 +3596,11 @@ final class BrowserPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
 
         let nsError = error as NSError
-        let failingURL = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? webView.url
+        let failingURL = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL
+            ?? (nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String).flatMap { URL(string: $0) }
+            ?? provisionalRequestURL
+            ?? webView.url
+        provisionalRequestURL = nil
         lastNavigationErrorMessage = error.localizedDescription
         delegate?.browserPage(self, didFailNavigationWith: error, failingURL: failingURL)
         resolveNavigationWaiters(with: .failure(error))

@@ -271,7 +271,8 @@ struct URLBar: View {
 /// Isolates inline launcher typing & suggestion updates from the rest of `URLBar`
 /// so keystrokes never re-evaluate sibling toolbar controls.
 private struct URLBarInlineEditor: View {
-    let initialURL: String
+    // Keep the comparison baseline for the same lifetime as launcherInput.
+    @State private var initialURL: String
     let isDark: Bool
     let baseFg: Color
     let onDismiss: () -> Void
@@ -286,11 +287,10 @@ private struct URLBarInlineEditor: View {
     @FocusState private var isLauncherFocused: Bool
     @State private var mouseHasMoved = false
     @State private var mouseMonitor: Any?
-    @State private var suppressInitialSearch = true
     @State private var isDeletingLauncherInput = false
 
     init(initialURL: String, isDark: Bool, baseFg: Color, onDismiss: @escaping () -> Void) {
-        self.initialURL = initialURL
+        _initialURL = State(initialValue: initialURL)
         self.isDark = isDark
         self.baseFg = baseFg
         self.onDismiss = onDismiss
@@ -314,7 +314,12 @@ private struct URLBarInlineEditor: View {
                 font: NSFont.systemFont(ofSize: 14, weight: .regular),
                 onTab: {},
                 onSubmit: {
-                    launcherViewModel.executeCommand()
+                    launcherViewModel.submitAddressBarInput(
+                        launcherInput,
+                        initialURL: initialURL,
+                        onNavigate: { tabManager.activeTab?.loadURL($0) },
+                        onDismiss: onDismiss
+                    )
                 },
                 onDelete: { false },
                 onMoveUp: {
@@ -339,7 +344,6 @@ private struct URLBarInlineEditor: View {
             .focused($isLauncherFocused)
             .onChange(of: launcherInput) { _, newValue in
                 launcherViewModel.currentText = newValue
-                guard !suppressInitialSearch else { return }
                 launcherViewModel.searchHandler(newValue, isDeleting: isDeletingLauncherInput)
                 isDeletingLauncherInput = false
             }
@@ -409,10 +413,6 @@ private struct URLBarInlineEditor: View {
     }
 
     private func setupInlineLauncher() {
-        suppressInitialSearch = true
-        if launcherInput.isEmpty {
-            launcherInput = initialURL
-        }
         launcherViewModel.searchEngineService.setTheme(theme)
         if let windowServices {
             launcherViewModel.configure(
@@ -430,9 +430,6 @@ private struct URLBarInlineEditor: View {
 
         DispatchQueue.main.async {
             isLauncherFocused = true
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            suppressInitialSearch = false
         }
 
         mouseHasMoved = false
@@ -455,7 +452,6 @@ private struct URLBarInlineEditor: View {
         }
         isLauncherFocused = false
         mouseHasMoved = false
-        suppressInitialSearch = false
         launcherViewModel.reset()
     }
 
